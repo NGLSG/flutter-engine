@@ -185,7 +185,7 @@ jobs:
           name: gensnapshot-${{ matrix.cpu }}
           path: artifacts/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # =========================================================
   # Assemble a ready-to-use Linux ARM64 Flutter SDK.
@@ -242,19 +242,23 @@ jobs:
 
           # On the actual linux-arm64 run, `flutter precache` completed after
           # the universal set and did not populate these Android directories.
+          # Android x86 (32-bit) was removed upstream. Only arm, arm64 and x64
+          # target artifacts are downloaded. x64 is 64-bit Android, not x86.
           # Pull the target-side engine archives explicitly, without relying
           # on host artifact selection or an existing cache stamp.
           for DIR in \
-            android-x86 \
             android-arm android-arm-profile android-arm-release \
             android-arm64 android-arm64-profile android-arm64-release \
             android-x64 android-x64-profile android-x64-release; do
             echo "Downloading ${DIR}/artifacts.zip"
             ARCHIVE="$TMP/${DIR}-artifacts.zip"
             DEST="$ENGINE_DIR/$DIR"
-            curl --fail --location --retry 5 --retry-all-errors \
-              "$BASE_URL/$DIR/artifacts.zip" \
-              --output "$ARCHIVE"
+            URL="$BASE_URL/$DIR/artifacts.zip"
+            echo "URL: $URL"
+            curl --fail --show-error --location --retry 3 --connect-timeout 30 \
+              "$URL" --output "$ARCHIVE" \
+              || { echo "::error::Failed to download required artifact: $URL"; exit 1; }
+            unzip -tqq "$ARCHIVE"
             rm -rf "$DEST"
             mkdir -p "$DEST"
             unzip -q "$ARCHIVE" -d "$DEST"
@@ -274,9 +278,12 @@ jobs:
             echo "Downloading ${DIR}/linux-x64.zip"
             ARCHIVE="$TMP/${DIR}-linux-x64.zip"
             DEST="$ENGINE_DIR/$DIR/linux-x64"
-            curl --fail --location --retry 5 --retry-all-errors \
-              "$BASE_URL/$DIR/linux-x64.zip" \
-              --output "$ARCHIVE"
+            URL="$BASE_URL/$DIR/linux-x64.zip"
+            echo "URL: $URL"
+            curl --fail --show-error --location --retry 3 --connect-timeout 30 \
+              "$URL" --output "$ARCHIVE" \
+              || { echo "::error::Failed to download required artifact: $URL"; exit 1; }
+            unzip -tqq "$ARCHIVE"
             rm -rf "$DEST"
             mkdir -p "$DEST"
             unzip -q "$ARCHIVE" -d "$DEST"
@@ -323,8 +330,13 @@ jobs:
             || { echo "FATAL: host gen_snapshot missing: $HOST_GEN"; exit 1; }
           file "$HOST_GEN" | grep -q "ARM aarch64" \
             || { echo "FATAL: host gen_snapshot has wrong architecture"; exit 1; }
-          test -f "$ENGINE_DIR/linux-arm64/frontend_server_aot.dart.snapshot" \
-            || { echo "FATAL: frontend_server snapshot missing"; exit 1; }
+          # Recent Flutter versions use the snapshot in the Dart SDK; older
+          # versions may keep it in the host engine artifact directory.
+          if [ ! -s "flutter-sdk/bin/cache/dart-sdk/bin/snapshots/frontend_server_aot.dart.snapshot" ] \
+            && [ ! -s "$ENGINE_DIR/linux-arm64/frontend_server_aot.dart.snapshot" ]; then
+            echo "FATAL: frontend_server snapshot missing"
+            exit 1
+          fi
           test -d "$ENGINE_DIR/linux-arm64/shader_lib" \
             || { echo "FATAL: shader_lib missing"; exit 1; }
           test -f "$ENGINE_DIR/common/flutter_patched_sdk/platform_strong.dill" \
@@ -375,6 +387,7 @@ jobs:
           Host:           linux-arm64
           Android Engine: official arm, arm64, x64 flutter.jar (debug/profile/release)
           Android AOT:    arm, arm64, x64 (profile + release)
+          Scope:          Flutter/Dart engine cache only; JDK, Android SDK, Gradle and app dependencies are separate.
           EOF
           tar -cJf flutter-linux-arm64-offline-sdk.tar.xz flutter-sdk
           ls -lh flutter-linux-arm64-offline-sdk.tar.xz
